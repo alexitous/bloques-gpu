@@ -17,9 +17,10 @@ pub struct Game {
 #[wasm_bindgen]
 impl Game {
     /// crea el juego sobre un canvas (asíncrono: hay que pedir la GPU)
-    pub async fn create(canvas: web_sys::HtmlCanvasElement, seed: i32) -> Result<Game, JsValue> {
+    /// high: calidad alta (sombras de 2048, más pasos de reflejos y nubes con más detalle)
+    pub async fn create(canvas: web_sys::HtmlCanvasElement, seed: i32, high: bool) -> Result<Game, JsValue> {
         console_error_panic_hook::set_once();
-        let r = render::Renderer::new(canvas).await.map_err(|e| JsValue::from_str(&e))?;
+        let r = render::Renderer::new(canvas, high).await.map_err(|e| JsValue::from_str(&e))?;
         let world = World::new(seed);
         let player = Player::spawn(&world);
         let mut g = Game { world, player, r, time: 0.0, target: None, dirty: Vec::new() };
@@ -31,6 +32,13 @@ impl Game {
     /// act: 1 romper, 2 poner el bloque sel (1..9)
     #[allow(clippy::too_many_arguments)]
     pub fn frame(&mut self, dt: f32, mx: f32, mz: f32, jump: bool, ldx: f32, ldy: f32, act: u32, sel: u32) {
+        self.update(dt, mx, mz, jump, ldx, ldy, act, sel);
+        self.draw();
+    }
+
+    /// solo la lógica (sin dibujar): para las pruebas automáticas
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, dt: f32, mx: f32, mz: f32, jump: bool, ldx: f32, ldy: f32, act: u32, sel: u32) {
         let p = &mut self.player;
         p.yaw -= ldx * 0.0035;
         p.pitch = (p.pitch - ldy * 0.0035).clamp(-1.55, 1.55);
@@ -58,10 +66,9 @@ impl Game {
             }
             self.pick();
         }
-        self.draw();
     }
 
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         for (x, z) in std::mem::take(&mut self.dirty) {
             self.r.mesh_chunk(&self.world, x, z);
         }
@@ -103,7 +110,7 @@ impl Game {
     }
 
     pub fn set_render_distance(&mut self, d: f32) {
-        self.r.render_dist = d.clamp(32.0, 200.0);
+        self.r.render_dist = d.clamp(32.0, 400.0);
     }
 
     pub fn new_world(&mut self, seed: i32) {
@@ -113,9 +120,27 @@ impl Game {
         self.r.mesh_all(&self.world);
     }
 
-    /// textura RGBA 16x16 de una cara (0 arriba, 1 abajo, 2 lado), para los iconos
+    /// textura RGBA (128x128) de una cara (0 arriba, 1 abajo, 2 lado), para los iconos
     pub fn texture(&self, block: u32, face: u32) -> Vec<u8> {
-        self.r.atlas_rgba[layer(block as u8, face as usize) as usize].clone()
+        self.r.icons[layer(block as u8, face as usize) as usize].clone()
+    }
+
+    /// resolución interna respecto al canvas (0.4 .. 1)
+    pub fn set_scale(&mut self, s: f32) {
+        self.r.scale = s.clamp(0.4, 1.0);
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.r.scale
+    }
+
+    pub fn set_exposure(&mut self, e: f32) {
+        self.r.exposure = e.clamp(0.1, 8.0);
+    }
+
+    /// "WebGPU" o "WebGL2", más el formato HDR
+    pub fn info(&self) -> String {
+        format!("{} · {}", self.r.backend, if self.r.settings.high { "alta" } else { "media" })
     }
 
     pub fn backend(&self) -> String {

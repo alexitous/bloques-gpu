@@ -41,7 +41,7 @@ const ev = (page, fn, arg) => page.evaluate(fn, arg);
 
 for (const mode of process.env.MODES ? process.env.MODES.split(',') : ['webgpu', 'webgl']) {
   console.log(`--- ${mode}`);
-  const page = await open({ width: 960, height: 540 }, mode === 'webgl' ? '&webgl' : '');
+  const page = await open({ width: 960, height: 540 }, (mode === 'webgl' ? '&webgl' : '') + '&scale=1');
   let s = await ev(page, () => lab.step(60));
   check('backend', mode === 'webgl' ? s.backend === 'WebGL2' : true, s.backend);
   check('arranca y cae al suelo', s.ground === 1, JSON.stringify(s.p.map((n) => +n.toFixed(2))));

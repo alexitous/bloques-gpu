@@ -13,11 +13,13 @@ const hud = document.getElementById('hud');
 const help = document.getElementById('help');
 const loadEl = document.getElementById('load');
 
-// --- resolución: píxeles reales de la pantalla (limitado), se ajusta si va lento
-let scale = Math.min(devicePixelRatio || 1, mobile ? 1.5 : 2) * (+qs.get('scale') || 1);
+// --- el canvas usa los píxeles reales de la pantalla; la resolución interna del
+// render (game.set_scale) se ajusta sola según los fps
+const dpr = Math.min(devicePixelRatio || 1, 2);
 function canvasSize() {
-  return [Math.max(1, Math.round(innerWidth * scale)), Math.max(1, Math.round(innerHeight * scale))];
+  return [Math.max(1, Math.round(innerWidth * dpr)), Math.max(1, Math.round(innerHeight * dpr))];
 }
+const high = qs.has('high') || (!mobile && !qs.has('low'));
 [cvs.width, cvs.height] = canvasSize();
 
 // ?webgl fuerza el modo de compatibilidad (oculta WebGPU)
@@ -27,7 +29,7 @@ await init();
 let seed = +qs.get('seed') || (Math.random() * 1e9) | 0;
 let game;
 try {
-  game = await Game.create(cvs, seed);
+  game = await Game.create(cvs, seed, high);
 } catch (e) {
   const err = document.getElementById('err');
   err.style.display = 'flex';
@@ -36,8 +38,10 @@ try {
 }
 const backend = game.backend();
 loadEl.textContent = `Render en la GPU con ${backend}`;
-if (mobile) game.set_render_distance(+qs.get('rd') || 80);
-else if (qs.get('rd')) game.set_render_distance(+qs.get('rd'));
+let scale = +qs.get('scale') || (mobile ? 0.6 : 0.85);
+game.set_scale(scale);
+if (qs.get('exp')) game.set_exposure(+qs.get('exp'));
+if (qs.get('rd')) game.set_render_distance(+qs.get('rd'));
 
 function fit() {
   const [w, h] = canvasSize();
@@ -51,13 +55,16 @@ const NAMES = ['Hierba', 'Tierra', 'Piedra', 'Tronco', 'Hojas', 'Arena', 'Tablas
 let sel = 1;
 const bar = document.getElementById('bar');
 const texCanvas = (b, f) => {
-  const c = document.createElement('canvas'); c.width = c.height = 16;
-  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(game.texture(b, f)), 16, 16), 0, 0);
-  return c;
+  const data = game.texture(b, f), n = Math.round(Math.sqrt(data.length / 4));
+  const c = document.createElement('canvas'); c.width = c.height = n;
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data), n, n), 0, 0);
+  const s = document.createElement('canvas'); s.width = s.height = 16;   // icono a 16 px
+  const g = s.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, 16, 16);
+  return s;
 };
 function icon(b) {
   const c = document.createElement('canvas'); c.width = c.height = 36;
-  const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+  const g = c.getContext('2d');
   const top = texCanvas(b, 0), side = texCanvas(b, 2);
   g.setTransform(1, 0.5, -1, 0.5, 18, 2); g.drawImage(top, 0, 0);
   g.setTransform(1, 0.5, 0, 1, 2, 10); g.drawImage(side, 0, 0); g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, 0, 16, 16);
@@ -169,19 +176,30 @@ function tick(now) {
   fpsN++; fpsT += dt;
   if (fpsT > 1) {
     fps = Math.round(fpsN / fpsT); fpsN = 0; fpsT = 0;
-    // si va lento, bajar la resolución (hasta la mitad)
-    if (fps < 40 && scale > 0.5 * (devicePixelRatio || 1) && ++slow >= 2) { scale *= 0.8; fit(); slow = 0; } else if (fps >= 40) slow = 0;
+    // resolución interna adaptativa
+    if (!qs.get('scale')) {
+      if (fps < 40 && scale > 0.4 && ++slow >= 2) { scale = Math.max(0.4, scale * 0.85); game.set_scale(scale); slow = 0; }
+      else if (fps >= 57 && scale < 1 && ++slow <= -3) { scale = Math.min(1, scale * 1.1); game.set_scale(scale); slow = 0; }
+      else if (fps >= 40 && fps < 57) slow = 0;
+      if (fps >= 57 && slow > 0) slow = 0;
+      if (fps >= 57) slow--;
+    }
   }
   const s = game.state();
-  hud.textContent = `${fps} fps · ${cvs.width}×${cvs.height} · ${backend} · x${s[0].toFixed(0)} y${s[1].toFixed(0)} z${s[2].toFixed(0)}`;
+  hud.textContent = `${fps} fps · ${Math.round(cvs.width * scale)}×${Math.round(cvs.height * scale)} · ${game.info()}`;
   requestAnimationFrame(tick);
 }
 
 // API para pruebas automáticas (?capture: sin bucle, se avanza a mano)
 window.lab = {
   game,
+  // avanza n fotogramas de lógica y dibuja solo el último
   step(n = 1, inp = {}) {
-    for (let i = 0; i < n; i++) step(1 / 30, [inp.mx || 0, inp.mz || 0, !!inp.jump], i === 0 ? (inp.act || 0) : 0);
+    for (let i = 0; i < n; i++) {
+      game.update(1 / 30, inp.mx || 0, inp.mz || 0, !!inp.jump, ldx, ldy, i === 0 ? (inp.act || 0) : 0, sel);
+      ldx = ldy = 0;
+    }
+    game.draw(); frames++;
     return this.state();
   },
   look(dx, dy) { ldx += dx; ldy += dy; },
@@ -189,7 +207,7 @@ window.lab = {
   state() {
     const s = game.state();
     return { p: [s[0], s[1], s[2]], ground: s[3], water: s[4], tgt: s[5], t: [s[6], s[7], s[8]], draws: s[9],
-      W: cvs.width, H: cvs.height, backend, fps, frames };
+      W: Math.round(cvs.width * scale), H: Math.round(cvs.height * scale), backend, fps, frames };
   },
   ready: true,
 };

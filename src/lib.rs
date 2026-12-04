@@ -2,7 +2,9 @@
 //! (wgpu sobre WebGPU o WebGL2). El JS solo lee los controles y llama a
 //! `Game::frame` en cada fotograma.
 
+pub mod atmosphere;
 pub mod mesh;
+pub mod textures;
 pub mod world;
 #[cfg(target_arch = "wasm32")]
 mod render;

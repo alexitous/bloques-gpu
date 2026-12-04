@@ -42,6 +42,7 @@ dependencies = [
  "bytemuck",
  "console_error_panic_hook",
  "glam",
+ "half",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",

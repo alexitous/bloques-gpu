@@ -1,6 +1,6 @@
 # Bloques GPU
 
-Clon de Minecraft en **Rust** con render en la **tarjeta gráfica**, usando [wgpu](https://wgpu.rs). En el navegador usa **WebGPU**, y si no está disponible, **WebGL2**.
+Clon de Minecraft en **Rust** con gráficos realistas (al estilo de los *shader packs*) en la **tarjeta gráfica**, usando [wgpu](https://wgpu.rs). En el navegador usa **WebGPU**, y si no está disponible, **WebGL2**.
 
 ▶ **Jugar:** https://alexitous.github.io/bloques-gpu/
 
@@ -9,21 +9,25 @@ Es la tercera versión del proyecto: [bloques-asm](https://github.com/alexitous/
 ## Qué hace
 
 - **Mundo** (`src/world.rs`): isla de 256×256×64 con océano, colinas, montañas, playas, árboles, hierba alta y flores. Física con gravedad, salto, auto‑salto y natación. Se rompen y ponen 9 tipos de bloque.
-- **Mallas** (`src/mesh.rs`): chunks de 16×16 en los que solo se generan las caras visibles. Llevan oclusión ambiental por vértice (la "iluminación suave" de Minecraft) y cada vértice ocupa 8 bytes. Las plantas son quads cruzados que se mueven con el viento, y el océano hasta el horizonte es un anillo de quads gigantes.
-- **Render** (`src/render.rs`, `src/shader.wgsl`):
-  - sombras del sol con shadow map de 2048² y filtrado PCF
-  - texturas 16×16 generadas por código, con mipmaps
-  - antialiasing MSAA 4×
-  - agua transparente con olas, fresnel, reflejo del cielo y destellos del sol
-  - cielo con sol, halo y nubes cúbicas que se mueven, y niebla
-  - descarte de chunks fuera de la cámara (frustum culling)
-- **Interfaz con JS** (`src/game.rs`): `wasm-bindgen`. `web/main.js` solo lee el teclado, el ratón o la pantalla táctil, llama a `game.frame()` y dibuja la barra de bloques.
+- **Texturas realistas** (`src/textures.rs`): 128×128 generadas por código con ruido fractal, Worley y patrones (hierba, tierra con piedrecitas, roca agrietada, corteza, anillos de madera, hojas, arena con ondas, tablones con veta y clavos, ladrillo con mortero). Cada una lleva normal map y rugosidad, y mipmaps.
+- **Cielo físico** (`src/atmosphere.rs`): dispersión de Rayleigh y Mie integrada en la CPU. De ahí salen el color del cielo, el del sol, la luz ambiente y la niebla atmosférica.
+- **Mallas** (`src/mesh.rs`): chunks de 16×16 en los que solo se generan las caras visibles. Llevan oclusión ambiental por vértice y cada vértice ocupa 8 bytes. Las plantas y las hojas se mueven con el viento, y el océano llega hasta el horizonte.
+- **Render** (`src/render.rs` y los `.wgsl`), todo en HDR:
+  - iluminación PBR: GGX, normal maps, reflejo del cielo y hojas a contraluz
+  - sombras del sol en 2 cascadas, con PCF de Poisson rotado
+  - agua con refracción real, absorción según la profundidad, espuma en la orilla, reflejos en pantalla (SSR), destellos del sol y cáusticas en el fondo
+  - cristal con refracción y reflejos
+  - nubes iluminadas por el sol
+  - rayos de sol (god rays) y bloom
+  - tonemapping ACES, gradación de color, FXAA y viñeta
+  - resolución interna adaptativa según los fps
+- **Interfaz con JS** (`src/game.rs`): `wasm-bindgen`. `web/main.js` solo lee los controles y dibuja la barra de bloques.
 
 ## Controles
 
 - **PC:** clic para capturar el ratón, WASD para moverse, espacio para saltar, clic izquierdo rompe, clic derecho pone, 1‑9 o la rueda eligen bloque, N crea un mundo nuevo
 - **Móvil:** joystick a la izquierda, arrastra en la derecha para mirar, ⛏ rompe, ▣ pone y ⤒ salta
-- `?webgl` fuerza el modo WebGL2, `?rd=80` cambia la distancia de visión y `?scale=0.75` la resolución
+- `?webgl` fuerza el modo WebGL2, `?low` o `?high` fijan la calidad, `?scale=0.75` la resolución interna, `?exp=0.8` la exposición y `?rd=160` la distancia de visión
 
 ## Compilar y probar
 

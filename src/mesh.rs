@@ -88,7 +88,7 @@ fn plant_quads(out: &mut Vec<Vertex>, p: [i32; 3], b: u8) {
     }
 }
 
-/// malla de un chunk: (opaca + recortada por alfa, agua)
+/// malla de un chunk: (opaca + recortada por alfa, transparente: agua y cristal)
 pub fn build_chunk(w: &World, cx: i32, cz: i32) -> (Vec<Vertex>, Vec<Vertex>) {
     let mut solid = Vec::new();
     let mut water = Vec::new();
@@ -107,7 +107,7 @@ pub fn build_chunk(w: &World, cx: i32, cz: i32) -> (Vec<Vertex>, Vec<Vertex>) {
                 for (n, d) in D.iter().enumerate() {
                     let nb = w.get(x + d[0], y + d[1], z + d[2]);
                     if face_visible(b, nb) {
-                        face(if b == WATER { &mut water } else { &mut solid }, w, [x, y, z], b, n);
+                        face(if b == WATER || b == GLASS { &mut water } else { &mut solid }, w, [x, y, z], b, n);
                     }
                 }
             }

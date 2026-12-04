@@ -17,6 +17,7 @@ js-sys = "0.3"
 glam = { version = "0.34", features = ["bytemuck"] }
 console_error_panic_hook = "0.1"
 bytemuck = { version = "1", features = ["derive"] }
+half = "2"
 
 [profile.release]
 opt-level = 3
