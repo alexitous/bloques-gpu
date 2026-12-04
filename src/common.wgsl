@@ -105,22 +105,41 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-struct Decoded { world: vec3<f32>, uv: vec2<f32>, layer: u32, normal: u32, ao: f32 };
+struct Decoded { world: vec3<f32>, uv: vec2<f32>, layer: u32, layer2: u32, normal: u32, ao: f32, n: vec3<f32>, flags: u32 };
 
-fn decode(v: vec2<u32>) -> Decoded {
+fn oct_decode(e: u32) -> vec3<f32> {
+  let f = vec2<f32>(f32(e & 0xffu), f32((e >> 8u) & 0xffu)) / 255.0 * 2.0 - 1.0;
+  var n = vec3<f32>(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+  if (n.z < 0.0) {
+    let o = n.xy;
+    n = vec3<f32>((1.0 - abs(o.y)) * sign(o.x), (1.0 - abs(o.x)) * sign(o.y), n.z);
+  }
+  return normalize(n);
+}
+
+fn decode(v: vec3<u32>) -> Decoded {
   var d: Decoded;
-  let x = f32(i32(v.x & 0xfffu) - 2048);
-  let z = f32(i32((v.x >> 12u) & 0xfffu) - 2048);
-  let y = f32((v.x >> 24u) & 0x7fu);
-  d.layer = v.y & 0xffu;
-  d.normal = (v.y >> 8u) & 7u;
-  d.ao = f32((v.y >> 11u) & 3u);
-  let corner = (v.y >> 13u) & 3u;
-  let lowered = (v.y >> 15u) & 1u;
+  let x = f32(v.x & 0xffffu) / 16.0 - 2048.0;
+  let z = f32(v.x >> 16u) / 16.0 - 2048.0;
+  let y = f32(v.y & 0xffffu) / 256.0 - 16.0;
+  d.layer = (v.y >> 16u) & 0xffu;
+  d.normal = (v.y >> 24u) & 7u;
+  d.ao = f32((v.y >> 27u) & 3u);
+  let corner = (v.y >> 29u) & 3u;
+  let lowered = (v.y >> 31u) & 1u;
+  d.layer2 = (v.z >> 16u) & 0xffu;
   var p = vec3<f32>(x, y, z);
   let t = u.cam.w;
   if (lowered == 1u) { p.y -= 0.12; }
-  if (d.normal == 6u) {
+  d.flags = corner;
+  if (d.normal == 7u) {
+    d.n = oct_decode(v.z & 0xffffu);
+    d.uv = p.xz;
+    if (d.layer >= LEAVES_L0 && d.layer < LEAVES_L0 + 3u) {
+      p += vec3<f32>(sin(t * 1.3 + p.x * 0.6 + p.y * 0.4), sin(t * 1.7 + p.z * 0.5) * 0.5, cos(t * 1.1 + p.z * 0.6 + p.y * 0.3)) * 0.04;
+    }
+  } else if (d.normal == 6u) {
+    d.n = vec3<f32>(0.0, 1.0, 0.0);
     d.uv = vec2<f32>(select(0.0, 1.0, corner == 1u || corner == 2u), select(0.0, 1.0, corner < 2u));
     if (corner >= 2u) {
       let gust = 0.6 + 0.4 * sin(t * 0.7 + p.x * 0.05);
@@ -128,6 +147,7 @@ fn decode(v: vec2<u32>) -> Decoded {
       p.z += cos(t * 1.4 + p.x * 0.6) * 0.06 * gust;
     }
   } else {
+    d.n = normal_of(d.normal);
     if (d.normal < 2u) { d.uv = vec2<f32>(p.z, -p.y); }
     else if (d.normal < 4u) { d.uv = vec2<f32>(p.x, p.z); }
     else { d.uv = vec2<f32>(p.x, -p.y); }

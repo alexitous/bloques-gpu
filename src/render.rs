@@ -403,9 +403,9 @@ impl Renderer {
         let l_shadow = playout(&[Some(&bgl_shadow), Some(&bgl_cascade)]);
         let l_post = playout(&[Some(&bgl_post)]);
         let vlayout = [Some(wgpu::VertexBufferLayout {
-            array_stride: 8,
+            array_stride: 12,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }],
+            attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x3, offset: 0, shader_location: 0 }],
         })];
         let depth = |write: bool, cmp, bias| Some(wgpu::DepthStencilState {
             format: DEPTH,

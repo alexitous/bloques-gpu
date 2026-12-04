@@ -280,6 +280,9 @@ pub struct Player {
     pub ground: bool,
     pub inwater: bool,
     acc: f32,
+    /// altura de los pies que se muestra: sigue a la física con suavidad, así
+    /// subir un escalón del terreno se nota como una rampa
+    pub ey: f32,
 }
 
 impl Player {
@@ -301,11 +304,12 @@ impl Player {
             ground: false,
             inwater: false,
             acc: 0.0,
+            ey: (w.top(x, z) + 1) as f32,
         }
     }
 
     pub fn eye(&self) -> [f32; 3] {
-        [self.p[0], self.p[1] + 1.62, self.p[2]]
+        [self.p[0], self.ey + 1.62, self.p[2]]
     }
 
     pub fn forward(&self) -> [f32; 3] {
@@ -335,6 +339,12 @@ impl Player {
             self.acc -= DT;
             n += 1;
         }
+        let d = self.p[1] - self.ey;
+        if d.abs() > 2.5 || d < -0.0 && self.vy < -0.1 && !self.ground {
+            self.ey = self.p[1];
+        } else {
+            self.ey += d * (1.0 - (-dt.clamp(0.0, 0.1) * 11.0).exp());
+        }
     }
 
     fn step(&mut self, w: &World, mx: f32, mz: f32, jump: bool) {
@@ -345,10 +355,32 @@ impl Player {
         let vx = (sy * mz - cy * mx) * spd;
         let vz = (cy * mz + sy * mx) * spd;
         let mut blocked = false;
+        // subir escalones de un bloque andando (como una rampa) en vez de saltar
+        let can_step = self.ground && !self.inwater;
         let nx = self.p[0] + vx * DT;
-        if Self::collide(w, nx, self.p[1], self.p[2]) { blocked = true } else { self.p[0] = nx }
+        if Self::collide(w, nx, self.p[1], self.p[2]) {
+            let up = self.p[1].floor() + 1.0;
+            if can_step && up - self.p[1] <= 1.01 && !Self::collide(w, nx, up, self.p[2]) && !Self::collide(w, self.p[0], up, self.p[2]) {
+                self.p[1] = up;
+                self.p[0] = nx;
+            } else {
+                blocked = true
+            }
+        } else {
+            self.p[0] = nx
+        }
         let nz = self.p[2] + vz * DT;
-        if Self::collide(w, self.p[0], self.p[1], nz) { blocked = true } else { self.p[2] = nz }
+        if Self::collide(w, self.p[0], self.p[1], nz) {
+            let up = self.p[1].floor() + 1.0;
+            if can_step && up - self.p[1] <= 1.01 && !Self::collide(w, self.p[0], up, nz) && !Self::collide(w, self.p[0], up, self.p[2]) {
+                self.p[1] = up;
+                self.p[2] = nz;
+            } else {
+                blocked = true
+            }
+        } else {
+            self.p[2] = nz
+        }
         if self.inwater {
             self.vy = self.vy * 0.96 - 9.0 * DT;
             if jump || blocked {

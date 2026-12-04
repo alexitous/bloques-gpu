@@ -206,9 +206,50 @@ struct VOut {
   @location(2) ao: f32,
   @location(3) @interpolate(flat) layer: u32,
   @location(4) @interpolate(flat) normal: u32,
+  @location(5) n: vec3<f32>,
+  @location(6) @interpolate(flat) layer2: u32,
+  @location(7) @interpolate(flat) flags: u32,
 };
 
-@vertex fn vs_terrain(@location(0) v: vec2<u32>) -> VOut {
+// textura triplanar para el terreno suave (proyección desde los tres ejes)
+struct TS { alb: vec3<f32>, pert: vec3<f32>, rough: f32, alpha: f32 };
+fn tri(p: vec3<f32>, w: vec3<f32>, layer: u32, gx: vec3<f32>, gy: vec3<f32>) -> TS {
+  var o: TS;
+  o.alb = vec3<f32>(0.0);
+  o.pert = vec3<f32>(0.0);
+  o.rough = 0.0;
+  o.alpha = 0.0;
+  if (w.x > 0.01) {
+    let a = textureSampleGrad(albedo_tex, samp, vec2<f32>(p.z, -p.y), layer, vec2<f32>(gx.z, -gx.y), vec2<f32>(gy.z, -gy.y));
+    let m = textureSampleGrad(normal_tex, samp, vec2<f32>(p.z, -p.y), layer, vec2<f32>(gx.z, -gx.y), vec2<f32>(gy.z, -gy.y));
+    let t = m.xy * 2.0 - 1.0;
+    o.alb += a.rgb * w.x;
+    o.alpha += a.a * w.x;
+    o.pert += vec3<f32>(0.0, -t.y, t.x) * w.x;
+    o.rough += m.a * w.x;
+  }
+  if (w.y > 0.01) {
+    let a = textureSampleGrad(albedo_tex, samp, p.xz, layer, gx.xz, gy.xz);
+    let m = textureSampleGrad(normal_tex, samp, p.xz, layer, gx.xz, gy.xz);
+    let t = m.xy * 2.0 - 1.0;
+    o.alb += a.rgb * w.y;
+    o.alpha += a.a * w.y;
+    o.pert += vec3<f32>(t.x, 0.0, t.y) * w.y;
+    o.rough += m.a * w.y;
+  }
+  if (w.z > 0.01) {
+    let a = textureSampleGrad(albedo_tex, samp, vec2<f32>(p.x, -p.y), layer, vec2<f32>(gx.x, -gx.y), vec2<f32>(gy.x, -gy.y));
+    let m = textureSampleGrad(normal_tex, samp, vec2<f32>(p.x, -p.y), layer, vec2<f32>(gx.x, -gx.y), vec2<f32>(gy.x, -gy.y));
+    let t = m.xy * 2.0 - 1.0;
+    o.alb += a.rgb * w.z;
+    o.alpha += a.a * w.z;
+    o.pert += vec3<f32>(t.x, -t.y, 0.0) * w.z;
+    o.rough += m.a * w.z;
+  }
+  return o;
+}
+
+@vertex fn vs_terrain(@location(0) v: vec3<u32>) -> VOut {
   let d = decode(v);
   var o: VOut;
   o.pos = u.view_proj * vec4<f32>(d.world, 1.0);
@@ -217,22 +258,29 @@ struct VOut {
   o.ao = d.ao;
   o.layer = d.layer;
   o.normal = d.normal;
+  o.n = d.n;
+  o.layer2 = d.layer2;
+  o.flags = d.flags;
   return o;
 }
 
 @fragment fn fs_terrain(v: VOut) -> @location(0) vec4<f32> {
   let dx = dpdx(v.uv);
   let dy = dpdy(v.uv);
+  let gx = dpdx(v.world);
+  let gy = dpdy(v.world);
   let plant = v.normal == 6u;
+  let is_smooth = v.normal == 7u;
   let leaves = v.layer >= LEAVES_L0 && v.layer < LEAVES_L0 + 3u;
-  let face_n = normal_of(v.normal);
+  var face_n = normal_of(v.normal);
+  if (is_smooth) { face_n = normalize(v.n); }
   let tng = tangent_of(v.normal);
   let btg = bitangent_of(v.normal);
   let to_cam = u.cam.xyz - v.world;
   let cam_dist = length(to_cam);
   // relieve parallax (POM): se busca dónde corta la vista al mapa de alturas
   var uv = v.uv;
-  if (!plant && !leaves && cam_dist < 14.0 && u.amb_down.w > 0.5) {
+  if (!plant && !leaves && !is_smooth && cam_dist < 14.0 && u.amb_down.w > 0.5) {
     let vt = vec3<f32>(dot(to_cam, tng), dot(to_cam, btg), dot(to_cam, face_n)) / cam_dist;
     let fade = 1.0 - smoothstep(9.0, 14.0, cam_dist);
     let scale = 0.045 * fade;
@@ -257,21 +305,55 @@ struct VOut {
     let w = a / min(a - b, -1e-4);
     uv = mix(cur, cur - delta, clamp(w, 0.0, 1.0));
   }
-  let alb = textureSampleGrad(albedo_tex, samp, uv, v.layer, dx, dy);
-  if (alb.a < 0.5) { discard; }
-  let nm = textureSampleGrad(normal_tex, samp, uv, v.layer, dx, dy);
   var n = face_n;
-  if (!plant) {
-    let xy = nm.xy * 2.0 - 1.0;
-    let ts = vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
-    n = normalize(tng * ts.x + btg * ts.y + face_n * ts.z);
+  var rough = 1.0;
+  var albedo = vec3<f32>(0.0);
+  var grassy = v.layer <= 5u;
+  if (is_smooth) {
+    // terreno suave: lados con la textura de los lados, y la de arriba (hierba)
+    // donde la pendiente es suave, con un borde irregular
+    // los pesos de la proyección salen de la normal geométrica real (la de
+    // iluminación está suavizada y estiraría la textura en las paredes)
+    let geo = abs(normalize(cross(gx, gy)));
+    var w = pow(geo, vec3<f32>(4.0));
+    w /= w.x + w.y + w.z;
+    if (leaves) {
+      // hojas: una sola proyección (la dominante) para poder recortar por alfa
+      let an = geo;
+      w = select(select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), an.y >= an.z), vec3<f32>(1.0, 0.0, 0.0), an.x >= an.y && an.x >= an.z);
+    }
+    let side = tri(v.world, w, v.layer2, gx, gy);
+    if (leaves && v.flags == 0u && side.alpha < 0.5) { discard; }
+    var g = smoothstep(0.5, 0.72, face_n.y + (vnoise(v.world.xz * 0.9) - 0.5) * 0.35);
+    var top = side;
+    if (leaves) { g = 0.0; }
+    if (g > 0.0) { top = tri(v.world, vec3<f32>(0.0, 1.0, 0.0), v.layer, gx, gy); }
+    albedo = mix(side.alb, top.alb, g);
+    rough = mix(side.rough, top.rough, g);
+    n = normalize(face_n + mix(side.pert, top.pert, g));
+    grassy = v.layer <= 5u && g > 0.5;
+    if (leaves) {
+      albedo = side.alb;
+      rough = side.rough;
+      n = normalize(face_n + side.pert);
+      if (v.flags == 1u) { albedo *= 0.45; }   // núcleo de la copa: hojas a la sombra
+    }
+  } else {
+    let alb = textureSampleGrad(albedo_tex, samp, uv, v.layer, dx, dy);
+    if (alb.a < 0.5) { discard; }
+    let nm = textureSampleGrad(normal_tex, samp, uv, v.layer, dx, dy);
+    if (!plant) {
+      let xy = nm.xy * 2.0 - 1.0;
+      let ts = vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+      n = normalize(tng * ts.x + btg * ts.y + face_n * ts.z);
+    }
+    rough = nm.a;
+    albedo = alb.rgb;
   }
-  let rough = nm.a;
-  var albedo = alb.rgb;
   // variación de color a gran escala para que no se note la repetición
   let macro_v = fbm(v.world.xz * 0.045, 3);
   albedo *= 0.82 + 0.36 * macro_v;
-  if (v.layer <= 5u || leaves || plant) {   // hierba, hojas y plantas: algo más amarillas o verdes según la zona
+  if (grassy || leaves || plant) {   // hierba, hojas y plantas: algo más amarillas o verdes según la zona
     albedo = mix(albedo, albedo * vec3<f32>(1.1, 1.0, 0.75), smoothstep(0.6, 0.85, fbm(v.world.xz * 0.012 + 3.0, 3)) * 0.35);
   }
   let view = to_cam / cam_dist;
@@ -305,7 +387,15 @@ struct VOut {
   let F = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
   c += sky_lut(reflect(-view, n)) * F * (1.0 - rough) * (1.0 - rough) * ao * 0.6;
   // contorno del bloque apuntado
-  if (u.aim.w > 0.5) {
+  if (u.aim.w > 0.5 && is_smooth) {
+    let rel = v.world - u.aim.xyz;
+    if (all(rel > vec3<f32>(-0.25)) && all(rel < vec3<f32>(1.25))) {
+      let e = min(rel, 1.0 - rel);
+      let edge = min(min(abs(e.x), abs(e.y)), abs(e.z));
+      c = c * 1.3 + vec3<f32>(0.015);
+      if (edge < 0.03) { c = c * 0.15 + vec3<f32>(0.02); }
+    }
+  } else if (u.aim.w > 0.5) {
     let rel = v.world - u.aim.xyz;
     if (all(rel > vec3<f32>(-0.002)) && all(rel < vec3<f32>(1.002))) {
       let e = min(rel, 1.0 - rel);

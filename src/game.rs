@@ -84,19 +84,15 @@ impl Game {
     /// cambia un bloque y rehace las mallas afectadas (también las vecinas si está en un borde)
     fn edit(&mut self, c: [i32; 3], b: u8) {
         self.world.set(c[0], c[1], c[2], b);
-        let (cx, cz) = (c[0] >> 4, c[2] >> 4);
-        let mut todo = vec![(cx, cz)];
-        if c[0] & 15 == 0 {
-            todo.push((cx - 1, cz));
-        }
-        if c[0] & 15 == 15 {
-            todo.push((cx + 1, cz));
-        }
-        if c[2] & 15 == 0 {
-            todo.push((cx, cz - 1));
-        }
-        if c[2] & 15 == 15 {
-            todo.push((cx, cz + 1));
+        // la superficie suave depende de los bloques hasta 2 casillas alrededor
+        let mut todo = Vec::new();
+        for dz in [-2, 0, 2] {
+            for dx in [-2, 0, 2] {
+                let t = ((c[0] + dx) >> 4, (c[2] + dz) >> 4);
+                if !todo.contains(&t) {
+                    todo.push(t);
+                }
+            }
         }
         for (x, z) in todo {
             if (0..render::NCX).contains(&x) && (0..render::NCZ).contains(&z) && !self.dirty.contains(&(x, z)) {
@@ -180,6 +176,7 @@ impl Game {
 
     pub fn teleport(&mut self, x: f32, y: f32, z: f32, yaw: f32, pitch: f32) {
         self.player.p = [x, y, z];
+        self.player.ey = y;
         self.player.vy = 0.0;
         self.player.yaw = yaw;
         self.player.pitch = pitch;
