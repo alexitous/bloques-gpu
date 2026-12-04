@@ -1,0 +1,25 @@
+[package]
+name = "bloques-gpu"
+version = "0.1.0"
+edition = "2024"
+description = "Clon de Minecraft en Rust con render en la GPU (wgpu: WebGPU o WebGL2)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# el juego en el navegador (en nativo solo se compilan mundo y mallas, para los tests)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["webgpu", "webgl", "wgsl"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Window", "Navigator", "console"] }
+js-sys = "0.3"
+glam = { version = "0.34", features = ["bytemuck"] }
+console_error_panic_hook = "0.1"
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
