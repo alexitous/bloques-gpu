@@ -40,6 +40,71 @@ fn clouds(d: vec3<f32>) -> vec4<f32> {
   return vec4<f32>(col, cov * fade * 0.95);
 }
 
+// ---- nubes volumétricas: capa entre 700 y 1500 m, se avanza por el rayo
+// acumulando densidad; la luz se calcula mirando hacia el sol (ley de Beer)
+const CLOUD_LO: f32 = 700.0;
+const CLOUD_HI: f32 = 1500.0;
+
+fn cloud_cov(q: vec2<f32>, oct: i32) -> f32 {
+  return fbm(q, oct);
+}
+
+fn cloud_density(p: vec3<f32>, oct: i32) -> f32 {
+  let h = (p.y - CLOUD_LO) / (CLOUD_HI - CLOUD_LO);
+  if (h <= 0.0 || h >= 1.0) { return 0.0; }
+  let q = p.xz * 0.00042 + vec2<f32>(u.cam.w * 0.0035, u.cam.w * 0.0012);
+  let base = cloud_cov(q, oct);
+  let shape = smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.35, h);
+  var d = (base - 0.5) * 3.2 - (1.0 - shape) * 0.9;
+  if (d <= 0.0) { return 0.0; }
+  d -= vnoise(p.xz * 0.006 + vec2<f32>(p.y * 0.01, u.cam.w * 0.02)) * 0.25 * (1.0 - h * 0.5);
+  return clamp(d, 0.0, 1.0);
+}
+
+fn clouds_vol(d: vec3<f32>, dither: f32) -> vec4<f32> {
+  if (d.y < 0.01) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+  let ro = u.cam.xyz;
+  let t0 = (CLOUD_LO - ro.y) / d.y;
+  let t1 = (CLOUD_HI - ro.y) / d.y;
+  if (t0 > 30000.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+  let high = u.amb_down.w > 0.5;
+  let n = select(10, 18, high);
+  let dt = (t1 - t0) / f32(n);
+  let mu = dot(d, u.sun.xyz);
+  let phase = mix(hg(mu, 0.65), hg(mu, -0.15), 0.35) * 4.0 * PI;
+  var T = 1.0;
+  var L = vec3<f32>(0.0);
+  var t = t0 + dt * dither;
+  for (var i = 0; i < n; i++) {
+    let p = ro + d * t;
+    let den = cloud_density(p, select(4, 5, high));
+    if (den > 0.002) {
+      var ld = 0.0;
+      for (var j = 1; j <= 3; j++) { ld += cloud_density(p + u.sun.xyz * (90.0 * f32(j)), 3); }
+      let beer = exp(-ld * 90.0 * 0.03);
+      let powder = 1.0 - exp(-den * 4.0);
+      let hgt = (p.y - CLOUD_LO) / (CLOUD_HI - CLOUD_LO);
+      let lum = u.sun_col.rgb * beer * phase * powder * 0.2 + u.amb_up.rgb * (0.55 + 0.6 * hgt);
+      let dT = exp(-den * 0.03 * dt);
+      L += T * (1.0 - dT) * lum;
+      T *= dT;
+      if (T < 0.03) { break; }
+    }
+    t += dt;
+  }
+  // las nubes lejanas se funden con la atmósfera
+  let fade = exp(-t0 * 0.000045);
+  return vec4<f32>(L * fade, mix(1.0, T, fade));
+}
+
+// sombra de las nubes sobre el suelo (cobertura 2D proyectada hacia el sol)
+fn cloud_shadow(world: vec3<f32>) -> f32 {
+  let p = world + u.sun.xyz * ((CLOUD_LO + 250.0 - world.y) / max(u.sun.y, 0.1));
+  let q = p.xz * 0.00042 + vec2<f32>(u.cam.w * 0.0035, u.cam.w * 0.0012);
+  let c = smoothstep(0.5, 0.7, cloud_cov(q, 3));
+  return 1.0 - c * 0.75;
+}
+
 fn sky_full(d: vec3<f32>, sun_disk: bool) -> vec3<f32> {
   var c = sky_lut(d);
   let mu = dot(d, u.sun.xyz);
@@ -156,16 +221,50 @@ struct VOut {
 }
 
 @fragment fn fs_terrain(v: VOut) -> @location(0) vec4<f32> {
-  let alb = textureSample(albedo_tex, samp, v.uv, v.layer);
-  if (alb.a < 0.5) { discard; }
-  let nm = textureSample(normal_tex, samp, v.uv, v.layer);
+  let dx = dpdx(v.uv);
+  let dy = dpdy(v.uv);
   let plant = v.normal == 6u;
   let leaves = v.layer >= LEAVES_L0 && v.layer < LEAVES_L0 + 3u;
   let face_n = normal_of(v.normal);
+  let tng = tangent_of(v.normal);
+  let btg = bitangent_of(v.normal);
+  let to_cam = u.cam.xyz - v.world;
+  let cam_dist = length(to_cam);
+  // relieve parallax (POM): se busca dónde corta la vista al mapa de alturas
+  var uv = v.uv;
+  if (!plant && !leaves && cam_dist < 14.0 && u.amb_down.w > 0.5) {
+    let vt = vec3<f32>(dot(to_cam, tng), dot(to_cam, btg), dot(to_cam, face_n)) / cam_dist;
+    let fade = 1.0 - smoothstep(9.0, 14.0, cam_dist);
+    let scale = 0.045 * fade;
+    let steps = 12.0;
+    let delta = -vt.xy / max(vt.z, 0.15) * scale / steps;
+    var cur = uv;
+    var layer_d = 0.0;
+    var hgt = 1.0 - textureSampleGrad(normal_tex, samp, cur, v.layer, dx, dy).b;
+    var prev_h = hgt;
+    var prev_d = 0.0;
+    for (var i = 0; i < 12; i++) {
+      if (layer_d >= hgt) { break; }
+      prev_h = hgt;
+      prev_d = layer_d;
+      cur += delta;
+      layer_d += 1.0 / steps;
+      hgt = 1.0 - textureSampleGrad(normal_tex, samp, cur, v.layer, dx, dy).b;
+    }
+    // interpolar entre los dos últimos pasos
+    let a = hgt - layer_d;
+    let b = prev_h - prev_d;
+    let w = a / min(a - b, -1e-4);
+    uv = mix(cur, cur - delta, clamp(w, 0.0, 1.0));
+  }
+  let alb = textureSampleGrad(albedo_tex, samp, uv, v.layer, dx, dy);
+  if (alb.a < 0.5) { discard; }
+  let nm = textureSampleGrad(normal_tex, samp, uv, v.layer, dx, dy);
   var n = face_n;
   if (!plant) {
-    let ts = nm.xyz * 2.0 - 1.0;
-    n = normalize(tangent_of(v.normal) * ts.x + bitangent_of(v.normal) * ts.y + face_n * ts.z);
+    let xy = nm.xy * 2.0 - 1.0;
+    let ts = vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+    n = normalize(tng * ts.x + btg * ts.y + face_n * ts.z);
   }
   let rough = nm.a;
   var albedo = alb.rgb;
@@ -175,9 +274,9 @@ struct VOut {
   if (v.layer <= 5u || leaves || plant) {   // hierba, hojas y plantas: algo más amarillas o verdes según la zona
     albedo = mix(albedo, albedo * vec3<f32>(1.1, 1.0, 0.75), smoothstep(0.6, 0.85, fbm(v.world.xz * 0.012 + 3.0, 3)) * 0.35);
   }
-  let view = normalize(u.cam.xyz - v.world);
+  let view = to_cam / cam_dist;
   let L = u.sun.xyz;
-  var sh = shadow(v.world, face_n, v.pos.xy);
+  var sh = shadow(v.world, face_n, v.pos.xy) * cloud_shadow(v.world);
   var sun = u.sun_col.rgb;
   // bajo el mar: menos sol y cáusticas
   let sea = u.amb_up.w + 0.88;
@@ -217,7 +316,7 @@ struct VOut {
       if (m < 0.015) { c = c * 0.1 + vec3<f32>(0.02); }
     }
   }
-  return hdr_out(fog(c, v.world), length(v.world - u.cam.xyz));
+  return hdr_out(fog(c, v.world), cam_dist);
 }
 
 // ---------------------------------------------------------------- cielo
@@ -237,7 +336,11 @@ struct SkyOut { @builtin(position) pos: vec4<f32>, @location(0) ndc: vec2<f32> }
   if (u.params.x > 0.5) {
     return hdr_out(vec3<f32>(0.01, 0.05, 0.065) * (u.amb_up.rgb + u.sun_col.rgb * 0.05), 60000.0);
   }
-  return hdr_out(sky_full(d, true), 60000.0);
+  var c = sky_lut(d);
+  c += u.sun_col.rgb * 45.0 * smoothstep(0.99982, 0.99992, dot(d, u.sun.xyz));
+  let cl = clouds_vol(d, ign(v.pos.xy));
+  c = c * cl.a + cl.rgb;
+  return hdr_out(c, 60000.0);
 }
 
 // ---------------------------------------------------------------- agua y cristal
@@ -348,7 +451,7 @@ fn water_normal(p: vec3<f32>) -> vec3<f32> {
   if (dist_at(ruv) < wdist) { ruv = suv; }
   let refr_scene = scene_at(ruv);
   let thick = max(dist_at(ruv) - wdist, 0.0);
-  let sh = shadow(v.world, vec3<f32>(0.0, 1.0, 0.0), v.pos.xy);
+  let sh = shadow(v.world, vec3<f32>(0.0, 1.0, 0.0), v.pos.xy) * cloud_shadow(v.world);
   let absorb = exp(-thick * vec3<f32>(0.42, 0.1, 0.07));
   let scatter = vec3<f32>(0.012, 0.05, 0.06) * (u.amb_up.rgb + u.sun_col.rgb * 0.04 * sh);
   var refr = refr_scene * absorb + scatter * (1.0 - absorb);

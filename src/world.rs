@@ -168,7 +168,9 @@ impl World {
         }
         for x in 3..SX - 3 {
             for z in 3..SZ - 3 {
-                if rnd(x, z, s + 9) < 0.014 {
+                // bosques: más árboles donde el ruido lo dice
+                let forest = noise(x as f32, z as f32, 40.0, s + 30);
+                if rnd(x, z, s + 9) < 0.004 + 0.03 * ((forest - 0.45) * 2.0).clamp(0.0, 1.0) {
                     self.tree(x, z);
                 }
             }
@@ -180,39 +182,58 @@ impl World {
                 if h < 0 || h >= SY - 1 || self.get(x, h, z) != GRASS || self.get(x, h + 1, z) != AIR {
                     continue;
                 }
+                // hierba densa casi por todas partes, con claros y manchas de flores
                 let r = rnd(x, z, s + 21);
                 let patch = noise(x as f32, z as f32, 9.0, s + 22);
-                if r < 0.02 * patch {
+                let flowers = noise(x as f32, z as f32, 14.0, s + 24);
+                if r < 0.05 * ((flowers - 0.55) * 4.0).clamp(0.0, 1.0) + 0.006 {
                     self.set(x, h + 1, z, if hash(x, z, s + 23) & 1 == 0 { ROSE } else { DANDELION });
-                } else if r < 0.3 * patch * patch {
+                } else if r < 0.35 + 0.5 * patch {
                     self.set(x, h + 1, z, TALLGRASS);
                 }
             }
         }
     }
 
+    /// árbol con copa orgánica: una masa de hojas irregular (ruido) sobre un tronco
     fn tree(&mut self, x: i32, z: i32) {
         let h = self.top(x, z);
-        if self.get(x, h, z) != GRASS {
+        if self.get(x, h, z) != GRASS || h > SY - 14 {
             return;
         }
-        let th = 4 + (hash(x, z, self.seed + 3) % 3) as i32;
-        for dy in th - 2..=th + 1 {
-            let r = if dy >= th { 1 } else { 2 };
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    let corner = dx * dx == r * r && dz * dz == r * r;
-                    if corner && (dy >= th || hash(x + dx, z + dz, dy + self.seed) & 1 == 1) {
-                        continue;
-                    }
-                    if self.get(x + dx, h + dy, z + dz) == AIR {
-                        self.set(x + dx, h + dy, z + dz, LEAVES);
+        let s = self.seed;
+        let big = hash(x, z, s + 5) % 10 >= 7;
+        let th = if big { 7 + (hash(x, z, s + 3) % 3) as i32 } else { 5 + (hash(x, z, s + 3) % 3) as i32 };
+        let r: f32 = if big { 3.6 } else { 2.6 };
+        let cy = h + th - if big { 1 } else { 0 };
+        let ri = r.ceil() as i32 + 1;
+        for dy in -ri..=ri {
+            for dx in -ri..=ri {
+                for dz in -ri..=ri {
+                    let (fx, fy, fz) = (dx as f32, dy as f32 * 1.25, dz as f32);
+                    let d = (fx * fx + fy * fy + fz * fz).sqrt() + (rnd(x * 7 + dx, z * 7 + dz, s + dy * 13) - 0.5) * 1.4;
+                    if d < r && dy >= -2 {
+                        let (px, py, pz) = (x + dx, cy + dy, z + dz);
+                        if self.get(px, py, pz) == AIR || plant(self.get(px, py, pz)) {
+                            self.set(px, py, pz, LEAVES);
+                        }
                     }
                 }
             }
         }
         for i in 1..=th {
             self.set(x, h + i, z, LOG);
+        }
+        // ramas en los árboles grandes
+        if big {
+            for k in 0..3 {
+                let a = rnd(x, z, s + 40 + k) * std::f32::consts::TAU;
+                let (bx, bz) = (a.cos(), a.sin());
+                let by = h + th - 3 + k;
+                for l in 1..=2 {
+                    self.set(x + (bx * l as f32).round() as i32, by + l / 2, z + (bz * l as f32).round() as i32, LOG);
+                }
+            }
         }
     }
 

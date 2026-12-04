@@ -36,7 +36,7 @@ async function open(viewport, extra = '') {
   await page.waitForFunction('window.lab && window.lab.ready', null, { timeout: 120000 });
   return page;
 }
-const shot = (page, name) => page.screenshot({ path: path.join(OUT, name + '.png'), timeout: 120000 });
+const shot = async (page, name) => { await page.evaluate(() => lab.settle(4)); return page.screenshot({ path: path.join(OUT, name + '.png'), timeout: 120000 }); };
 const ev = (page, fn, arg) => page.evaluate(fn, arg);
 
 for (const mode of process.env.MODES ? process.env.MODES.split(',') : ['webgpu', 'webgl']) {

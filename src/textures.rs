@@ -369,13 +369,14 @@ pub fn layer_maps(b: u8, f: usize) -> (Vec<u8>, Vec<u8>) {
                 color[i + c] = (tx.rgb[c].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
             }
             color[i + 3] = (tx.alpha * 255.0) as u8;
-            // normal en espacio de textura: +x = +u, +y = +v (hacia abajo en la imagen)
+            // normal en espacio de textura (+x = +u, +y = +v, hacia abajo en la imagen);
+            // z se reconstruye en el shader. b = altura (para el relieve parallax), a = rugosidad
             let nx = (hh(x - 1, y) - hh(x + 1, y)) * s;
             let ny = (hh(x, y - 1) - hh(x, y + 1)) * s;
             let l = (nx * nx + ny * ny + 1.0).sqrt();
             normal[i] = ((nx / l * 0.5 + 0.5) * 255.0) as u8;
             normal[i + 1] = ((ny / l * 0.5 + 0.5) * 255.0) as u8;
-            normal[i + 2] = ((1.0 / l * 0.5 + 0.5) * 255.0) as u8;
+            normal[i + 2] = (tx.height.clamp(0.0, 1.0) * 255.0) as u8;
             normal[i + 3] = (tx.rough.clamp(0.0, 1.0) * 255.0) as u8;
         }
     }
@@ -396,19 +397,14 @@ pub fn mips(level0: Vec<u8>, is_normal: bool) -> Vec<Vec<u8>> {
                 let o = (y * ns + x) * 4;
                 let px = |dx: usize, dy: usize| ((y * 2 + dy) * size + x * 2 + dx) * 4;
                 if is_normal {
-                    let mut v = [0f32; 4];
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        for c in 0..4 {
-                            v[c] += prev[px(dx, dy) + c] as f32 / 255.0 * 0.25;
+                    // promedio simple: las normales se aplanan solas al alejarse
+                    for c in 0..4 {
+                        let mut v = 0.0;
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            v += prev[px(dx, dy) + c] as f32 * 0.25;
                         }
+                        next[o + c] = v as u8;
                     }
-                    let n = [v[0] * 2.0 - 1.0, v[1] * 2.0 - 1.0, v[2] * 2.0 - 1.0];
-                    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-4);
-                    for c in 0..3 {
-                        next[o + c] = ((n[c] / l * 0.5 + 0.5) * 255.0) as u8;
-                    }
-                    // menos detalle = superficie que parece algo más rugosa
-                    next[o + 3] = ((v[3] + (1.0 - l) * 0.5).min(1.0) * 255.0) as u8;
                 } else {
                     let (mut acc, mut alpha, mut n) = ([0f32; 3], 0f32, 0f32);
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {

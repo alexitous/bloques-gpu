@@ -134,6 +134,11 @@ impl Game {
         self.r.scale
     }
 
+    /// antialiasing temporal (TAA) activado o no
+    pub fn set_taa(&mut self, on: bool) {
+        self.r.taa = on;
+    }
+
     pub fn set_exposure(&mut self, e: f32) {
         self.r.exposure = e.clamp(0.1, 8.0);
     }

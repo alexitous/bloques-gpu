@@ -17,7 +17,10 @@ Es la tercera versión del proyecto: [bloques-asm](https://github.com/alexitous/
   - sombras del sol en 2 cascadas, con PCF de Poisson rotado
   - agua con refracción real, absorción según la profundidad, espuma en la orilla, reflejos en pantalla (SSR), destellos del sol y cáusticas en el fondo
   - cristal con refracción y reflejos
-  - nubes iluminadas por el sol
+  - nubes volumétricas de verdad (trazado de rayos con dispersión de la luz) que proyectan sombras en el suelo
+  - niebla iluminada con haces de luz que pasan entre los árboles
+  - oclusión ambiental en pantalla (SSAO) y relieve 3D en las texturas (parallax)
+  - antialiasing temporal (TAA)
   - rayos de sol (god rays) y bloom
   - tonemapping ACES, gradación de color, FXAA y viñeta
   - resolución interna adaptativa según los fps
@@ -27,7 +30,7 @@ Es la tercera versión del proyecto: [bloques-asm](https://github.com/alexitous/
 
 - **PC:** clic para capturar el ratón, WASD para moverse, espacio para saltar, clic izquierdo rompe, clic derecho pone, 1‑9 o la rueda eligen bloque, N crea un mundo nuevo
 - **Móvil:** joystick a la izquierda, arrastra en la derecha para mirar, ⛏ rompe, ▣ pone y ⤒ salta
-- `?webgl` fuerza el modo WebGL2, `?low` o `?high` fijan la calidad, `?scale=0.75` la resolución interna, `?exp=0.8` la exposición y `?rd=160` la distancia de visión
+- `?webgl` fuerza el modo WebGL2, `?low` o `?high` fijan la calidad, `?scale=0.75` la resolución interna, `?notaa` quita el TAA, `?exp=0.8` la exposición y `?rd=160` la distancia de visión
 
 ## Compilar y probar
 

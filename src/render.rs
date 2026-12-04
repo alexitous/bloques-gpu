@@ -30,6 +30,7 @@ struct Uniforms {
     inv_vp: [[f32; 4]; 4],
     sun_vp0: [[f32; 4]; 4],
     sun_vp1: [[f32; 4]; 4],
+    prev_vp: [[f32; 4]; 4],
     cam: [f32; 4],
     sun: [f32; 4],
     sun_col: [f32; 4],
@@ -41,6 +42,7 @@ struct Uniforms {
     near_far: [f32; 4],
     aim: [f32; 4],
     extra: [f32; 4],
+    taa: [f32; 4],
 }
 
 struct ChunkGpu {
@@ -63,11 +65,18 @@ struct Targets {
     copy: wgpu::Texture,
     depth_view: wgpu::TextureView,
     bloom: Vec<wgpu::TextureView>,
+    vol: wgpu::TextureView,
+    ldr: wgpu::TextureView,
+    hist: [wgpu::TextureView; 2],
     bg_screen: wgpu::BindGroup,
+    bg_vol: wgpu::BindGroup,
     bg_bright: wgpu::BindGroup,
     bg_down: Vec<wgpu::BindGroup>, // fuente: nivel i-1
     bg_up: Vec<wgpu::BindGroup>,   // fuente: nivel i
     bg_final: wgpu::BindGroup,
+    bg_taa: [wgpu::BindGroup; 2],     // escribe en hist[i], lee hist[1-i]
+    bg_present: [wgpu::BindGroup; 2], // muestra hist[i]
+    bg_present_ldr: wgpu::BindGroup,
     w: u32,
     h: u32,
 }
@@ -96,6 +105,8 @@ pub struct Renderer {
     bgl_screen: wgpu::BindGroupLayout,
     bgl_post: wgpu::BindGroupLayout,
     lin_samp: wgpu::Sampler,
+    shadow_array: wgpu::TextureView,
+    shadow_samp: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
     p_sky: wgpu::RenderPipeline,
     p_terrain: wgpu::RenderPipeline,
@@ -105,6 +116,13 @@ pub struct Renderer {
     p_down: wgpu::RenderPipeline,
     p_up: wgpu::RenderPipeline,
     p_final: wgpu::RenderPipeline,
+    p_vol: wgpu::RenderPipeline,
+    p_taa: wgpu::RenderPipeline,
+    p_present: wgpu::RenderPipeline,
+    pub taa: bool,
+    frame: u32,
+    prev_vp: Mat4,
+    history_valid: bool,
     index: wgpu::Buffer,
     index_quads: u32,
     chunks: Vec<ChunkGpu>,
@@ -346,7 +364,10 @@ impl Renderer {
         let bgl_screen = bgl("pantalla", &[tex(0, D2, flt)]);
         let bgl_shadow = bgl("sombras", &[ubuf(0, vf), tex(1, D2Array, flt), smp(2, Filtering)]);
         let bgl_cascade = bgl("cascada", &[ubuf(0, S::VERTEX)]);
-        let bgl_post = bgl("posproceso", &[ubuf(0, vf), tex(1, D2, flt), tex(2, D2, flt), smp(3, Filtering)]);
+        let bgl_post = bgl("posproceso", &[
+            ubuf(0, vf), tex(1, D2, flt), tex(2, D2, flt), smp(3, Filtering), tex(4, D2, flt),
+            tex(5, D2Array, wgpu::TextureSampleType::Depth), smp(6, Comparison),
+        ]);
 
         use wgpu::BindingResource as R;
         let entry = bge;
@@ -425,7 +446,11 @@ impl Renderer {
             alpha: wgpu::BlendComponent::REPLACE,
         };
         let p_up = pipe("bloom+", &l_post, &m_post, "vs_full", "fs_up", &[], &target(hdr_format, Some(add)), None, None);
-        let p_final = pipe("final", &l_post, &m_post, "vs_full", "fs_final", &[], &target(config.format, None), None, None);
+        let ldr_t = target(wgpu::TextureFormat::Rgba8Unorm, None);
+        let p_final = pipe("final", &l_post, &m_post, "vs_full", "fs_final", &[], &ldr_t, None, None);
+        let p_vol = pipe("volumétricos", &l_post, &m_post, "vs_full", "fs_vol", &[], &hdr_t, None, None);
+        let p_taa = pipe("taa", &l_post, &m_post, "vs_full", "fs_taa", &[], &ldr_t, None, None);
+        let p_present = pipe("pantalla", &l_post, &m_post, "vs_full", "fs_present", &[], &target(config.format, None), None, None);
 
         let dummy_view = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -450,8 +475,12 @@ impl Renderer {
             backend: backend.to_string(),
             settings, hdr_format, hdr_scale,
             uniforms, cascade_bufs, bg_main, bg_shadow, bg_cascade, shadow_layers,
-            bgl_screen, bgl_post, lin_samp, dummy_view,
-            p_sky, p_terrain, p_trans, p_shadow, p_bright, p_down, p_up, p_final,
+            bgl_screen, bgl_post, lin_samp, shadow_array, shadow_samp, dummy_view,
+            p_sky, p_terrain, p_trans, p_shadow, p_bright, p_down, p_up, p_final, p_vol, p_taa, p_present,
+            taa: true,
+            frame: 0,
+            prev_vp: Mat4::IDENTITY,
+            history_valid: false,
             index, index_quads,
             chunks: Vec::new(),
             ring: ChunkGpu::empty(),
@@ -493,6 +522,13 @@ impl Renderer {
             bw = (bw / 2).max(1);
             bh = (bh / 2).max(1);
         }
+        let rt = TU::RENDER_ATTACHMENT | TU::TEXTURE_BINDING;
+        let vol = mk("volumétricos", w / 2, h / 2, self.hdr_format, rt).create_view(&Default::default());
+        let ldr = mk("ldr", w, h, wgpu::TextureFormat::Rgba8Unorm, rt).create_view(&Default::default());
+        let hist = [
+            mk("historial", w, h, wgpu::TextureFormat::Rgba8Unorm, rt).create_view(&Default::default()),
+            mk("historial", w, h, wgpu::TextureFormat::Rgba8Unorm, rt).create_view(&Default::default()),
+        ];
         use wgpu::BindingResource as R;
         let e = bge;
         let bg_screen = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -500,19 +536,28 @@ impl Renderer {
             layout: &self.bgl_screen,
             entries: &[e(0, R::TextureView(&copy_view))],
         });
-        let post = |a: &wgpu::TextureView, b: &wgpu::TextureView| d.create_bind_group(&wgpu::BindGroupDescriptor {
+        let post = |a: &wgpu::TextureView, b: &wgpu::TextureView, c: &wgpu::TextureView| d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("posproceso"),
             layout: &self.bgl_post,
             entries: &[
                 e(0, self.uniforms.as_entire_binding()), e(1, R::TextureView(a)), e(2, R::TextureView(b)),
-                e(3, R::Sampler(&self.lin_samp)),
+                e(3, R::Sampler(&self.lin_samp)), e(4, R::TextureView(c)),
+                e(5, R::TextureView(&self.shadow_array)), e(6, R::Sampler(&self.shadow_samp)),
             ],
         });
-        let bg_bright = post(&hdr_view, &self.dummy_view);
-        let bg_down = (1..BLOOM_LEVELS).map(|i| post(&bloom[i - 1], &self.dummy_view)).collect();
-        let bg_up = (1..BLOOM_LEVELS).map(|i| post(&bloom[i], &self.dummy_view)).collect();
-        let bg_final = post(&hdr_view, &bloom[0]);
-        Targets { hdr, hdr_view, copy, depth_view, bloom, bg_screen, bg_bright, bg_down, bg_up, bg_final, w, h }
+        let dm = &self.dummy_view;
+        let bg_vol = post(&hdr_view, dm, dm);
+        let bg_bright = post(&hdr_view, dm, dm);
+        let bg_down = (1..BLOOM_LEVELS).map(|i| post(&bloom[i - 1], dm, dm)).collect();
+        let bg_up = (1..BLOOM_LEVELS).map(|i| post(&bloom[i], dm, dm)).collect();
+        let bg_final = post(&hdr_view, &bloom[0], &vol);
+        let bg_taa = [post(&ldr, &hist[1], &hdr_view), post(&ldr, &hist[0], &hdr_view)];
+        let bg_present = [post(&hist[0], dm, dm), post(&hist[1], dm, dm)];
+        let bg_present_ldr = post(&ldr, dm, dm);
+        Targets {
+            hdr, hdr_view, copy, depth_view, bloom, vol, ldr, hist,
+            bg_screen, bg_vol, bg_bright, bg_down, bg_up, bg_final, bg_taa, bg_present, bg_present_ldr, w, h,
+        }
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -587,13 +632,27 @@ impl Renderer {
         );
         if self.targets.as_ref().is_none_or(|t| t.w != rw || t.h != rh) {
             self.targets = Some(self.build_targets(rw, rh));
+            self.history_valid = false;
         }
 
         // ---------------- cámara y sol
         let eye_v = Vec3::from(eye);
         let fwd_v = Vec3::from(fwd);
         let proj = directx::perspective(72f32.to_radians(), rw as f32 / rh as f32, NEAR, FAR);
-        let vp = proj * look_to_mat4(eye_v, fwd_v, Vec3::Y);
+        let view_m = look_to_mat4(eye_v, fwd_v, Vec3::Y);
+        let vp_nojit = proj * view_m;
+        // TAA: desplazamiento de subpíxel distinto en cada fotograma (secuencia de Halton 2,3)
+        self.frame = self.frame.wrapping_add(1);
+        let (jx, jy) = if self.taa {
+            let i = self.frame % 8 + 1;
+            ((halton(i, 2) - 0.5) * 2.0 / rw as f32, (halton(i, 3) - 0.5) * 2.0 / rh as f32)
+        } else {
+            (0.0, 0.0)
+        };
+        let mut proj_j = proj;
+        proj_j.z_axis.x -= jx;
+        proj_j.z_axis.y -= jy;
+        let vp = proj_j * view_m;
         let flat_fwd = Vec3::new(fwd[0], 0.0, fwd[2]).normalize_or_zero();
         let c0 = eye_v + flat_fwd * 10.0;
         let c1 = eye_v + flat_fwd * 45.0;
@@ -616,6 +675,7 @@ impl Renderer {
             inv_vp: vp.inverse().to_cols_array_2d(),
             sun_vp0: sun_vp0.to_cols_array_2d(),
             sun_vp1: sun_vp1.to_cols_array_2d(),
+            prev_vp: if self.history_valid { self.prev_vp } else { vp_nojit }.to_cols_array_2d(),
             cam: [eye[0], eye[1], eye[2], time],
             sun: [self.sun.x, self.sun.y, self.sun.z, self.render_dist],
             sun_col: v4(sk.sun, self.exposure),
@@ -629,7 +689,8 @@ impl Renderer {
                 Some(t) => [t[0] as f32, t[1] as f32, t[2] as f32, 1.0],
                 None => [0.0; 4],
             },
-            extra: [if underwater { 0.0 } else { sun_vis }, 0.0, 0.0, 0.0],
+            extra: [if underwater { 0.0 } else { sun_vis }, self.history_valid as u32 as f32, 0.0, 0.0],
+            taa: [jx * 0.5, -jy * 0.5, self.taa as u32 as f32, self.frame as f32],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         self.queue.write_buffer(&self.cascade_bufs[0], 0, bytemuck::cast_slice(&sun_vp0.to_cols_array()));
@@ -746,7 +807,7 @@ impl Renderer {
                 }
             }
         }
-        // ---------------- 5. bloom
+        // ---------------- 5. posproceso
         let post = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, load| {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("posproceso"),
@@ -761,6 +822,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+        post(&mut enc, &t.vol, &self.p_vol, &t.bg_vol, clear);
         post(&mut enc, &t.bloom[0], &self.p_bright, &t.bg_bright, clear);
         for i in 1..BLOOM_LEVELS {
             post(&mut enc, &t.bloom[i], &self.p_down, &t.bg_down[i - 1], clear);
@@ -768,12 +830,32 @@ impl Renderer {
         for i in (1..BLOOM_LEVELS).rev() {
             post(&mut enc, &t.bloom[i - 1], &self.p_up, &t.bg_up[i - 1], wgpu::LoadOp::Load);
         }
-        // ---------------- 6. imagen final
-        post(&mut enc, &out_view, &self.p_final, &t.bg_final, clear);
+        post(&mut enc, &t.ldr, &self.p_final, &t.bg_final, clear);
+        // ---------------- 6. TAA y a la pantalla
+        if self.taa {
+            let cur = (self.frame & 1) as usize;
+            post(&mut enc, &t.hist[cur], &self.p_taa, &t.bg_taa[cur], clear);
+            post(&mut enc, &out_view, &self.p_present, &t.bg_present[cur], clear);
+        } else {
+            post(&mut enc, &out_view, &self.p_present, &t.bg_present_ldr, clear);
+        }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
+        self.prev_vp = vp_nojit;
+        self.history_valid = true;
         self.last_draws = draws;
     }
+}
+
+/// secuencia de baja discrepancia de Halton (0..1)
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0f32, 0.0f32);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
 }
 
 fn bge(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {

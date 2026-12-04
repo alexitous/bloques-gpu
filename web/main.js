@@ -41,6 +41,7 @@ loadEl.textContent = `Render en la GPU con ${backend}`;
 let scale = +qs.get('scale') || (mobile ? 0.6 : 0.85);
 game.set_scale(scale);
 if (qs.get('exp')) game.set_exposure(+qs.get('exp'));
+if (qs.has('notaa')) game.set_taa(false);
 if (qs.get('rd')) game.set_render_distance(+qs.get('rd'));
 
 function fit() {
@@ -203,6 +204,8 @@ window.lab = {
     return this.state();
   },
   look(dx, dy) { ldx += dx; ldy += dy; },
+  // dibuja k fotogramas sin avanzar el tiempo (para que el TAA converja antes de una captura)
+  settle(k = 8) { for (let i = 0; i < k; i++) game.draw(); return this.state(); },
   sel: setSel,
   state() {
     const s = game.state();

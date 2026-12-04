@@ -5,6 +5,7 @@ struct U {
   inv_vp: mat4x4<f32>,
   sun_vp0: mat4x4<f32>,   // cascada de sombras cercana
   sun_vp1: mat4x4<f32>,   // cascada lejana
+  prev_vp: mat4x4<f32>,   // view_proj del fotograma anterior (sin jitter), para el TAA
   cam: vec4<f32>,         // xyz ojo, w tiempo
   sun: vec4<f32>,         // xyz dirección al sol, w distancia de visión
   sun_col: vec4<f32>,     // rgb irradiancia del sol, w exposición
@@ -15,7 +16,8 @@ struct U {
   params: vec4<f32>,      // x bajo el agua, y salida sRGB, z escala HDR, w texel de sombra
   near_far: vec4<f32>,    // near, far, sol en pantalla (x, y)
   aim: vec4<f32>,         // bloque apuntado, w = 1 si hay
-  extra: vec4<f32>,       // x visibilidad del sol en pantalla
+  extra: vec4<f32>,       // x visibilidad del sol en pantalla, y historial TAA válido
+  taa: vec4<f32>,         // xy jitter (uv), z TAA activo, w número de fotograma
 };
 
 const PI: f32 = 3.14159265;
@@ -72,9 +74,24 @@ fn fbm(p0: vec2<f32>, oct: i32) -> f32 {
   return s / (1.0 - 2.0 * a);   // suma de amplitudes
 }
 
-// ruido de gradiente entrelazado (para rotar las muestras por píxel)
+// ruido de gradiente entrelazado (para rotar las muestras por píxel); cambia en
+// cada fotograma para que el TAA lo promedie
 fn ign(p: vec2<f32>) -> f32 {
-  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+  let q = p + vec2<f32>(5.588238, 5.588238) * (u.taa.w % 64.0);
+  return fract(52.9829189 * fract(dot(q, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// función de fase de Henyey-Greenstein
+fn hg(mu: f32, g: f32) -> f32 {
+  let g2 = g * g;
+  return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * mu, 1.5));
+}
+
+// dirección del rayo de cámara que pasa por uv (0..1)
+fn view_ray(uv: vec2<f32>) -> vec3<f32> {
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let w = u.inv_vp * vec4<f32>(ndc, 1.0, 1.0);
+  return normalize(w.xyz / w.w - u.cam.xyz);
 }
 
 fn linear_depth(d: f32) -> f32 {
